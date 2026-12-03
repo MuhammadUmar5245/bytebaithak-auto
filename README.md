@@ -1,134 +1,170 @@
-# ByteBaithak Auto-Poster (Stage 1)
+# ByteBaithak Auto-Poster
 
-Yeh system roz khud:
+**An AI content pipeline that plans, writes, fact-checks, designs and publishes daily tech posts for the Instagram page [@byte_baithak](https://www.instagram.com/byte_baithak/), with a human approval step before anything goes live.**
 
-1. `data/calendar.csv` se aaj ke topics leta hai (AI news ke liye khud research karta hai)
-2. AI (Gemini free, backup Groq free) se slides, caption aur hashtags likhwata hai
-3. **Check 1:** rules (lambai, hashtags, links, hype words, duplicate topic)
-4. **Check 2:** alag AI call har claim aur command ko check karti hai; news sirf source se match hone par pass hoti hai
-5. Brand design mein 1080×1350 slides banata hai; text khud fit hota hai, kata hua text pakar leta hai
-6. **Check 3:** AI tayyar slides ki images dekh kar galtiyan dhoondti hai
-7. Discord par preview bhejta hai (✅ Approve / ❌ Reject buttons)
-8. Waqt par Instagram ki official API se post karta hai (abhi `DRY_RUN=true`, yani post nahi hogi)
-9. 24 aur 72 ghante baad numbers note karta hai; har Sunday report aur naye topic ideas bhejta hai
-
-Ghalti ho to post **ruk jaati hai** aur Discord par wajah aati hai. Kuch bhi bina check ke post nahi hota.
-Reels abhi Stage 2 mein hain; calendar mein `reel` wali rows ka sirf reminder aata hai.
+![Python](https://img.shields.io/badge/Python-3.12-blue) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED) ![LLM](https://img.shields.io/badge/LLM-Gemini%20%7C%20Groq%20%7C%20Ollama-8A2BE2) ![Instagram](https://img.shields.io/badge/Instagram-Graph%20API-E4405F)
 
 ---
 
-## 1. Ek dafa ka setup (Windows)
+## What it does
 
-1. **Docker Desktop** install karein: https://www.docker.com/products/docker-desktop/ (WSL2 option on rakhein).
-   - Docker Desktop → Settings → General → **"Start Docker Desktop when you sign in"** on.
-2. **PC sleep band:** Windows Settings → System → Power → Screen and sleep → "When plugged in, put my device to sleep" = **Never**.
-3. **UPS** lagayein (loadshedding). PC dobara on hoga to system khud chooti post chala dega (`CATCHUP_HOURS`).
-4. Yeh folder `C:\bytebaithak-auto` mein unzip karein.
-5. `.env.example` ko copy karke **`.env`** naam se save karein (Notepad mein kholein).
+Every day, the system:
 
-## 2. Free AI keys
+1. **Plans:** reads the day's topics from `data/calendar.csv`, or researches the top AI news story on its own
+2. **Writes:** uses an LLM (Gemini, with Groq as fallback) to write slides, a caption and hashtags
+3. **Quality gate 1, rules:** checks length, hashtags, links, hype words and duplicate topics
+4. **Quality gate 2, fact-check:** a separate AI call verifies every claim and command; news only passes if it matches the source
+5. **Designs:** renders branded 1080×1350 carousel slides (Jinja2 + Playwright), with automatic text fitting and clipped-text detection
+6. **Quality gate 3, vision review:** a vision model inspects the finished slides for visual mistakes
+7. **Gets approval:** sends a preview to Discord with ✅ Approve / ❌ Reject / ⏸ Pause buttons
+8. **Publishes:** posts at the scheduled time through Meta's official Instagram Graph API
+9. **Measures:** records performance after 24 and 72 hours, and sends a weekly report with new topic ideas every Sunday
 
-| Key | Kahan se | `.env` mein |
+If any check fails, the post is **stopped** and the reason is sent to Discord. Nothing is published without passing every check.
+
+**Reels:** the pipeline can also produce 1080×1920 Reels, with animated scenes, an offline Kokoro voiceover and ffmpeg rendering.
+
+**Web dashboard:** posts, approvals, Instagram performance, the content calendar and bot health, at `http://localhost:8787`, with optional password-protected remote access through a Cloudflare tunnel.
+
+## Architecture
+
+```
+calendar.csv / AI news ──► LLM writer ──► Rule checks ──► AI fact-check ──► Slide renderer
+                                                                              │
+Instagram Graph API ◄── Scheduler ◄── Discord approval ◄── Vision review ◄────┘
+        │
+        └──► Performance tracking ──► Weekly report
+```
+
+## Tech stack
+
+| Layer | Tools |
+|---|---|
+| Language | Python |
+| AI / LLMs | Gemini (primary), Groq (fallback), Claude or local Ollama (optional) |
+| Rendering | Jinja2, Playwright (Chromium), ffmpeg, Kokoro TTS |
+| Scheduling | APScheduler |
+| Storage | SQLite, Cloudflare R2 (media hosting) |
+| Approvals | Discord bot (or Telegram) |
+| Publishing | Meta Instagram Graph API |
+| Deployment | Docker Compose, Cloudflare Tunnel |
+
+---
+
+## Getting started
+
+### 1. Prerequisites
+
+- **Docker Desktop** (with WSL2 on Windows). Turn on *Settings → General → Start Docker Desktop when you sign in*.
+- For 24/7 running on a home PC: disable sleep while plugged in, and use a UPS. After a power cut, missed posts are caught up automatically (`CATCHUP_HOURS`).
+- Copy `.env.example` to **`.env`**.
+
+### 2. AI keys (free tiers)
+
+| Key | Where to get it | `.env` variable |
 | --- | --- | --- |
-| Gemini | https://aistudio.google.com → Get API key | `GEMINI_API_KEY=` |
-| Groq (backup) | https://console.groq.com → API Keys | `GROQ_API_KEY=` |
+| Gemini | https://aistudio.google.com → Get API key | `GEMINI_API_KEY` |
+| Groq (fallback) | https://console.groq.com → API Keys | `GROQ_API_KEY` |
 
-Keys sirf `.env` mein rakhein. Kisi ko na bhejein, chat mein bhi paste na karein.
+Keep keys only in `.env`. Never commit or share them.
 
-## 3. Pehla test (kuch post nahi hoga)
+### 3. First test (nothing is posted)
 
-Folder mein PowerShell kholein (folder mein Shift + Right-click → "Open PowerShell window here"):
-
-```powershell
+```bash
 docker compose build
 docker compose run --rm worker python -m app.main check
 docker compose run --rm worker python -m app.main preview --topic "What is Docker?" --pillar devops
 ```
 
-- Pehla `build` 5–10 minute lega (Chromium download hota hai).
-- `check` batayega kaun si setting theek hai (Discord, R2, Instagram abhi FAIL dikhayenge, yeh normal hai).
-- `preview` ke baad `output\` folder mein slides (`slide-01.jpg` ...), `caption.txt` aur `report.json` (saare checks ka result) dekhein.
+- The first build takes 5–10 minutes (Chromium is downloaded).
+- `check` reports which settings are ready. Discord, R2 and Instagram show FAIL until they are configured.
+- After `preview`, the `output/` folder contains the slides (`slide-01.jpg` …), `caption.txt` and `report.json` with every check result.
 
-Pillars: `ai_news`, `super_ai`, `ml`, `devops`, `cloud`, `code`.
+Content pillars: `ai_news`, `super_ai`, `ml`, `devops`, `cloud`, `code`.
 
-## 4. Discord approval bot (10 minute)
+### 4. Discord approval bot
 
-1. **Apna server:** Discord mein left side **+** → **Create My Own** → **For me and my friends** → naam `ByteBaithak HQ`.
-2. **Bot banayein:** browser mein `discord.com/developers/applications` → **New Application** → naam `ByteBaithak Bot` → Create.
-3. Left menu **Bot** → **Reset Token** → **Yes, do it!** → token copy karein → `.env` mein:
-   ```
-   DISCORD_BOT_TOKEN=yahan-token
-   ```
-   (Token sirf ek dafa dikhta hai. "Privileged Gateway Intents" on karne ki zaroorat nahi.)
-4. **Invite link nikalein:**
-   ```powershell
+1. Create a Discord server (for example `ByteBaithak HQ`).
+2. Go to `discord.com/developers/applications` → **New Application** → **Bot** → **Reset Token**, and put the token in `.env` as `DISCORD_BOT_TOKEN`. No privileged gateway intents are needed.
+3. Generate the invite link and authorise the bot on your server:
+   ```bash
    docker compose run --rm worker python -m app.main discord-setup
    ```
-   Jo link aaye, browser mein kholein → apna server `ByteBaithak HQ` chunein → **Authorize**.
-5. **Test:**
-   ```powershell
-   docker compose run --rm worker python -m app.main check
-   ```
-   Bot khud ek private channel **#bytebaithak-approvals** banayega aur wahan test message bhejega.
+4. Run `check` again. The bot creates a private **#bytebaithak-approvals** channel and sends a test message.
 
-Har post ki slides is channel mein aayengi, saath mein **✅ Approve / ❌ Reject / ⏸ Pause** buttons. Sirf server owner (aap) buttons daba sakta hai.
-Slash commands (channel mein `/` likhein): `/status`, `/pause`, `/resume`, `/approve`, `/reject`, `/retry`.
-Agar preview ke waqt Discord band ho, bot har 5 minute baad dobara bhejta hai.
+Every post arrives in this channel with **✅ Approve / ❌ Reject / ⏸ Pause** buttons; only the server owner can use them. Slash commands: `/status`, `/pause`, `/resume`, `/approve`, `/reject`, `/retry`. If Discord is unreachable, previews are retried every 5 minutes.
 
-**Telegram pasand ho to:** `.env` mein `NOTIFY=telegram`, `TELEGRAM_BOT_TOKEN` aur `TELEGRAM_CHAT_ID` (chat id: `... app.main telegram-chat-id`).
+**Telegram instead of Discord:** set `NOTIFY=telegram`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (find the chat ID with `python -m app.main telegram-chat-id`).
 
-## 5. System chalana
+### 5. Running the system
 
-```powershell
-docker compose up -d          # start (PC restart ke baad khud chalega)
-docker compose logs -f        # live logs dekhna (Ctrl+C se bahar)
-docker compose down           # band karna
+```bash
+docker compose up -d     # start (restarts automatically after a reboot)
+docker compose logs -f   # follow live logs
+docker compose down      # stop
 ```
 
-Roz `GENERATE_AT` (06:00) par posts banti hain, Discord par preview aata hai, aur approve hone par `SLOTS` (1 PM, 6 PM, 9 PM) par post hoti hain.
+Posts are generated daily at `GENERATE_AT` (default 06:00), previews go to Discord, and approved posts are published at the configured `SLOTS` (for example 1 PM, 6 PM, 9 PM).
 
-## 6. Content calendar
+### 6. Content calendar
 
-`data/calendar.csv` Excel ya Notepad mein edit karein:
+Edit `data/calendar.csv` in Excel or any text editor:
 
-```
+```csv
 date,slot,pillar,format,topic
 2026-11-11,13:00,cloud,carousel,"IaaS vs PaaS vs SaaS"
 2026-11-11,21:00,ai_news,carousel,AUTO_NEWS
 ```
 
-`AUTO_NEWS` = system khud us din ki top AI story dhoondega (OpenAI, Google, DeepMind, Hugging Face, Microsoft, NVIDIA, TechCrunch, The Verge, Hacker News). Agar koi achhi story ya source text na mile to post nahi banegi.
+`AUTO_NEWS` tells the system to find the day's top AI story from trusted sources (OpenAI, Google, DeepMind, Hugging Face, Microsoft, NVIDIA, TechCrunch, The Verge, Hacker News). If no good story or source text is found, no post is created.
 
-## 7. Live posting (Stage 3, saath mil kar karenge)
+### 7. Going live
 
-Jab tak `DRY_RUN=true` hai, Instagram par kuch nahi jayega. Live karne ke liye:
+Posting stays off while `DRY_RUN=true`. To publish to Instagram:
 
-1. **Cloudflare R2:** free account → R2 bucket `bytebaithak-media` → "Public access" on → API token → `.env` ki R2 values.
-2. **Meta developer app:** developers.facebook.com → app → "Instagram API with Instagram Login" → @byte_baithak connect → long-lived token aur IG user id → `.env`.
-3. `docker compose run --rm worker python -m app.main check` → sab OK.
-4. `.env` mein `DRY_RUN=false`, phir `docker compose up -d`.
+1. **Cloudflare R2:** create a bucket (for example `bytebaithak-media`), enable public access, create an API token and add the R2 values to `.env`.
+2. **Meta developer app:** at developers.facebook.com, set up *Instagram API with Instagram Login*, connect the Instagram account, and add the long-lived token and IG user ID to `.env`.
+3. Run `check` until everything is OK.
+4. Set `DRY_RUN=false` and run `docker compose up -d`.
 
-Pehle 2–4 hafte `APPROVAL_MODE=all` rakhein. Bharosa ho jaye to `news_only` (sirf AI news aur Super AI par approval).
+Recommended: keep `APPROVAL_MODE=all` for the first 2–4 weeks, then switch to `news_only` (approval only for AI news posts).
 
-## 8. Agar AI quality kam lage
+### 8. Switching AI providers
 
-`.env` mein ek line badlein:
+Change one line in `.env`:
 
-- `LLM_PROVIDER=claude` + `ANTHROPIC_API_KEY` (paid, behtar likhai)
-- `LLM_PROVIDER=ollama` (PC par free local model): `docker compose --profile local-llm up -d`, phir `docker exec -it bytebaithak-ollama ollama pull qwen2.5:14b`
+- `LLM_PROVIDER=claude` + `ANTHROPIC_API_KEY`: paid, higher writing quality
+- `LLM_PROVIDER=ollama`: free local model
+  ```bash
+  docker compose --profile local-llm up -d
+  docker exec -it bytebaithak-ollama ollama pull qwen2.5:14b
+  ```
 
-## 9. Masle
+---
 
-| Masla | Hal |
+## Troubleshooting
+
+| Problem | Fix |
 | --- | --- |
-| `check` mein AI FAIL | Key ghalat ya free limit khatam; `LLM_FALLBACK=groq` rakhein |
-| Post "failed_check" | Discord par wajah aati hai; `output\...\report.json` dekhein |
-| Discord check FAIL | `discord-setup` chala kar invite link dobara kholein; token ghalat ho to portal se Reset Token |
-| "Skipped (waqt nikal gaya)" | PC band tha `CATCHUP_HOURS` se zyada; calendar mein naya din daal dein |
-| Kuch samajh na aaye | `docker compose logs --tail 100` ka output Claude ko bhejein (`.env` nahi) |
+| AI check fails | Invalid key or free quota used up; keep `LLM_FALLBACK=groq` |
+| Post shows `failed_check` | The reason is sent to Discord; see `output/.../report.json` |
+| Discord check fails | Run `discord-setup` and open the invite link again; reset the token if needed |
+| "Skipped (time passed)" | The PC was off longer than `CATCHUP_HOURS`; add a new date to the calendar |
+| Anything else | Check `docker compose logs --tail 100` (never share your `.env`) |
 
-Offline tests (koi key nahi chahiye):
-`docker compose run --rm -e LLM_PROVIDER=mock -e LLM_FALLBACK=mock worker python -m tests.test_offline`
-`docker compose run --rm -e LLM_PROVIDER=mock worker python -m tests.test_discord`
+## Tests
 
-Fonts: Space Grotesk aur JetBrains Mono, SIL Open Font License (`assets/fonts/`).
+Offline tests, no API keys needed:
+
+```bash
+docker compose run --rm -e LLM_PROVIDER=mock -e LLM_FALLBACK=mock worker python -m tests.test_offline
+docker compose run --rm -e LLM_PROVIDER=mock worker python -m tests.test_discord
+```
+
+## Credits
+
+Fonts: Space Grotesk and JetBrains Mono, SIL Open Font License (`assets/fonts/`).
+
+---
+
+**Built by [Muhammad Umar](https://www.linkedin.com/in/muhammad-umar-ba197b227/).** Want an AI automation or content pipeline like this for your business? Get in touch on LinkedIn.
